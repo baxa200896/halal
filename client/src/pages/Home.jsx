@@ -26,8 +26,7 @@ export default function Home() {
     <>
       {/* Баннер */}
       <section className="relative overflow-hidden bg-brand-900 text-white">
-        <div className="pointer-events-none absolute inset-0 opacity-60" aria-hidden="true"
-          style={{ background: 'radial-gradient(60% 80% at 85% 20%, rgba(230,191,92,.28), transparent 60%), radial-gradient(50% 70% at 0% 100%, rgba(214,40,57,.25), transparent 60%)' }} />
+        <div className="hero-glow pointer-events-none absolute inset-0 opacity-60" aria-hidden="true" />
         <div className="container-x relative grid items-center gap-10 py-14 md:grid-cols-2 md:py-20">
           <div>
             <span className="inline-flex items-center gap-2 rounded-full border border-gold-400/50 bg-white/5 px-3.5 py-1.5 text-xs font-semibold uppercase tracking-widest text-gold-300">

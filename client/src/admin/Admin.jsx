@@ -5,7 +5,7 @@ import OrdersTab from './OrdersTab';
 import ProductsTab from './ProductsTab';
 import CategoriesTab from './CategoriesTab';
 import ReviewsTab from './ReviewsTab';
-import { adminToken, api } from '../api';
+import { api } from '../api';
 
 const TABS = [
   { id: 'orders', label: 'Заказы', Comp: OrdersTab },
@@ -28,15 +28,12 @@ export default function Admin() {
 
   useEffect(() => {
     document.title = 'Панель администратора';
-    if (!adminToken.get()) {
-      toLogin();
-      return;
-    }
     api.admin.me().then((r) => setUser(r.username)).catch(toLogin);
   }, [toLogin]);
 
-  const logout = () => {
-    adminToken.clear();
+  const logout = async () => {
+    // Сервер аннулирует токен в БД и удалит cookie; даже при ошибке локально выходим.
+    await api.admin.logout().catch(() => {});
     toLogin();
   };
 

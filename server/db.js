@@ -42,18 +42,64 @@ async function ensureDatabase() {
   }
 }
 
+/** .env — единственный источник правды для учётки администратора. */
 async function syncAdmin() {
   const { adminUser, adminPassword } = config;
-  const { rows } = await pool.query('SELECT id, password_hash FROM admins WHERE username = $1', [adminUser]);
-  if (rows.length === 0) {
-    const hash = await bcrypt.hash(adminPassword, 12);
-    await pool.query('INSERT INTO admins (username, password_hash) VALUES ($1, $2)', [adminUser, hash]);
-    console.log(`Создан администратор "${adminUser}".`);
-  } else if (!(await bcrypt.compare(adminPassword, rows[0].password_hash))) {
-    // Источник правды — .env: сменили ADMIN_PASSWORD, перезапустили — пароль обновился
-    const hash = await bcrypt.hash(adminPassword, 12);
-    await pool.query('UPDATE admins SET password_hash = $1 WHERE id = $2', [hash, rows[0].id]);
-    console.log(`Пароль администратора "${adminUser}" обновлён из .env.`);
+  // Логин на входе обрезается до 60 символов (см. util.js#str), поэтому длиннее — бесполезно.
+  if (!adminUser || adminUser.length > 60) {
+    throw new Error(`Некорректный ADMIN_USER в .env: укажите от 1 до 60 символов (получено: ${JSON.stringify(adminUser)}).`);
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query('SELECT id, username, password_hash FROM admins ORDER BY id');
+    const byName = rows.find((r) => r.username === adminUser);
+    // Если логин сменился — переименовываем существующую запись, а не создаём вторую.
+    const keep = byName || rows[0] || null;
+    const stale = rows.filter((r) => r.id !== keep?.id);
+
+    let changed = false;
+    if (keep && !byName) {
+      await client.query('UPDATE admins SET username = $1 WHERE id = $2', [adminUser, keep.id]);
+      console.log(`Логин администратора изменён с "${keep.username}" на "${adminUser}" из .env.`);
+      changed = true;
+    }
+
+    let id = keep?.id;
+    const hashMatches = keep && (await bcrypt.compare(adminPassword, keep.password_hash));
+    if (!hashMatches) {
+      const hash = await bcrypt.hash(adminPassword, 12);
+      if (id) {
+        await client.query('UPDATE admins SET password_hash = $1 WHERE id = $2', [hash, id]);
+      } else {
+        const { rows: inserted } = await client.query(
+          'INSERT INTO admins (username, password_hash) VALUES ($1, $2) RETURNING id',
+          [adminUser, hash],
+        );
+        id = inserted[0].id;
+        console.log(`Создан администратор "${adminUser}".`);
+      }
+      console.log(`Пароль администратора "${adminUser}" задан из .env.`);
+      changed = true;
+    }
+
+    // Смена логина или пароля делает все ранее выданные токены недействительными.
+    if (changed && keep) {
+      await client.query('UPDATE admins SET token_version = token_version + 1 WHERE id = $1', [id]);
+    }
+    if (stale.length) {
+      await client.query('DELETE FROM admins WHERE id = ANY($1::int[])', [stale.map((r) => r.id)]);
+      console.log(`Удалены устаревшие учётные записи: ${stale.map((r) => `"${r.username}"`).join(', ')}.`);
+    }
+    if (changed) console.log('Все старые сессии администратора отозваны — войдите заново.');
+
+    await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
   }
 }
 

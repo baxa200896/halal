@@ -6,7 +6,7 @@ import bcrypt from 'bcryptjs';
 import multer from 'multer';
 import { pool } from './db.js';
 import { config } from './config.js';
-import { signToken, requireAdmin } from './auth.js';
+import { signToken, requireAdmin, setSessionCookie, clearSessionCookie } from './auth.js';
 import { HttpError, asyncH, str, slugify, mapProduct, mapOrder, ORDER_STATUSES } from './util.js';
 
 export const adminRouter = Router();
@@ -22,28 +22,77 @@ const loginLimiter = rateLimit({
   message: { error: 'Слишком много попыток входа. Подождите 15 минут.' },
 });
 
+// Дополнительная защита от CSRF: в проде админка доступна только со своего же домена.
+// В dev разрешаем Vite (localhost:5173), чтобы не ломать прокси.
+adminRouter.use((req, res, next) => {
+  if (!config.isProd) return next();
+  const origin = req.headers.origin;
+  if (!origin) return next();
+  let originHost = '';
+  try { originHost = new URL(origin).host; } catch { /* некорректный Origin */ }
+  const requestHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim();
+  if (!originHost || originHost !== requestHost) {
+    return res.status(403).json({ error: 'Недопустимый источник запроса' });
+  }
+  next();
+});
+
 adminRouter.post(
   '/login',
   loginLimiter,
   asyncH(async (req, res) => {
     const username = str(req.body?.username, 60);
     const password = typeof req.body?.password === 'string' ? req.body.password.slice(0, 200) : '';
-    const { rows } = await pool.query('SELECT id, username, password_hash FROM admins WHERE username = $1', [username]);
+    const { rows } = await pool.query(
+      'SELECT id, username, password_hash, token_version FROM admins WHERE username = $1',
+      [username],
+    );
     const admin = rows[0];
     const ok = await bcrypt.compare(password, admin ? admin.password_hash : DUMMY_HASH);
     if (!admin || !ok) throw new HttpError(401, 'Неверный логин или пароль');
-    res.json({ token: signToken(admin), username: admin.username });
+    // Токен уходит в HttpOnly-cookie: JS не может его прочитать и украсть через XSS.
+    setSessionCookie(res, signToken(admin));
+    res.json({ username: admin.username });
   }),
 );
 
 // Всё ниже — только для администратора
 adminRouter.use(requireAdmin);
 
+adminRouter.post('/logout', asyncH(async (req, res) => {
+  // Увеличиваем версию: все выданные токены становятся недействительными.
+  await pool.query('UPDATE admins SET token_version = token_version + 1 WHERE id = $1', [req.admin.id]);
+  clearSessionCookie(res);
+  res.json({ ok: true });
+}));
+
 adminRouter.get('/me', (req, res) => res.json({ username: req.admin.u }));
 
 // ---------- Загрузка фотографий ----------
 const EXT = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' };
 fs.mkdirSync(config.uploadDir, { recursive: true });
+
+// mime-type приходит от браузера и легко подменяется — проверяем реальные байты файла.
+const SIGNATURES = {
+  'image/jpeg': (b) => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  'image/png': (b) =>
+    b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+  'image/webp': (b) =>
+    b.length >= 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP',
+};
+
+function isRealImage(filePath, mimetype) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(12);
+    const bytes = fs.readSync(fd, buf, 0, 12, 0);
+    return !!SIGNATURES[mimetype]?.(buf.subarray(0, bytes));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 const upload = multer({
   storage: multer.diskStorage({
@@ -62,12 +111,17 @@ adminRouter.post('/upload', (req, res, next) => {
       return next(err);
     }
     if (!req.file) return next(new HttpError(400, 'Файл не получен'));
+    if (!isRealImage(req.file.path, req.file.mimetype)) {
+      fs.unlinkSync(req.file.path);
+      return next(new HttpError(400, 'Файл не является изображением JPG, PNG или WebP'));
+    }
     res.json({ url: `/uploads/${req.file.filename}` });
   });
 });
 
 // ---------- Товары ----------
-const IMAGE_RE = /^(\/[\w\-./]*|https?:\/\/[^\s"'<>]+)$/;
+// Локальный путь (но не //evil.com) или обычная https-ссылка.
+const IMAGE_RE = /^(\/(?!\/)[\w\-./]*|https?:\/\/[\w.-]+(?::\d+)?(?:[/?#][^\s"'<>]*)?)$/;
 
 function parseProduct(body) {
   const name = str(body?.name, 120);

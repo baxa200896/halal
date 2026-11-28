@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import Logo from '../components/Logo';
 import { ErrorBox } from './ui';
-import { adminToken, api } from '../api';
+import { api } from '../api';
 
 export default function AdminLogin() {
   const navigate = useNavigate();
@@ -12,7 +12,12 @@ export default function AdminLogin() {
 
   useEffect(() => {
     document.title = 'Вход в панель администратора';
-    if (adminToken.get()) navigate('/admin', { replace: true });
+    let active = true;
+    // Проверяем cookie: если уже вошли, сразу пускаем в панель.
+    api.admin.me()
+      .then(() => { if (active) navigate('/admin', { replace: true }); })
+      .catch(() => { /* не вошли — остаёмся на форме */ });
+    return () => { active = false; };
   }, [navigate]);
 
   const submit = async (e) => {
@@ -20,8 +25,7 @@ export default function AdminLogin() {
     setBusy(true);
     setError('');
     try {
-      const res = await api.admin.login(form.username, form.password);
-      adminToken.set(res.token);
+      await api.admin.login(form.username, form.password);
       navigate('/admin', { replace: true });
     } catch (err) {
       setError(err.message);

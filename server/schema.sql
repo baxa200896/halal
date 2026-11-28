@@ -54,8 +54,13 @@ CREATE TABLE IF NOT EXISTS reviews (
 CREATE TABLE IF NOT EXISTS admins (
   id            SERIAL PRIMARY KEY,
   username      TEXT NOT NULL UNIQUE,
-  password_hash TEXT NOT NULL
+  password_hash TEXT NOT NULL,
+  token_version INT NOT NULL DEFAULT 0
 );
+
+-- Для уже существующей базы: колонка добавляется при каждом запуске, если её нет.
+-- Увеличение версии сразу аннулирует все выданные токены (выход, смена пароля).
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS token_version INT NOT NULL DEFAULT 0;
 
 CREATE INDEX IF NOT EXISTS idx_products_category ON products (category_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status_date ON orders (status, created_at DESC);

@@ -62,4 +62,11 @@
 
   .section-title { @apply text-2xl font-bold text-brand-900 sm:text-3xl; }
   .gold-rule { @apply mt-3 h-1 w-14 rounded-full bg-gold-400; }
+
+  /* Вместо inline-style: не требует 'unsafe-inline' в Content-Security-Policy */
+  .hero-glow {
+    background:
+      radial-gradient(60% 80% at 85% 20%, rgba(230, 191, 92, .28), transparent 60%),
+      radial-gradient(50% 70% at 0% 100%, rgba(214, 40, 57, .25), transparent 60%);
+  }
 }
